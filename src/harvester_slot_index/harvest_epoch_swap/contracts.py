@@ -20,6 +20,7 @@ class EpochDescriptor:
     shard_count: int
     suppressed_tombstones: int = 0
     note: str = ""
+    slot_fingerprint: str = ""
 
     def to_manifest(self) -> dict[str, Any]:
         return {
@@ -29,6 +30,7 @@ class EpochDescriptor:
             "shard_count": self.shard_count,
             "suppressed_tombstones": self.suppressed_tombstones,
             "note": self.note,
+            "slot_fingerprint": self.slot_fingerprint,
         }
 
 

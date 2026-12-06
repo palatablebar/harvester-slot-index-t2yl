@@ -63,8 +63,18 @@ class HarvesterIndexRuntime:
         self.grid_shard = CountyGridShardService(
             cell_deg=float(self.defaults_config.get("grid_cell_deg", 0.25)),
             initial_config_hash=init_hash,
+            slot_repository=self.wal_db,
         )
         self.grid_shard.sync_tombstones(self.wal_db.list_tombstones())
+        # Crash/restart recovery: rebuild complete county shards from the canonical
+        # cumulative slot table and bind them to the persisted active epoch pointer.
+        history = self.wal_db.get_epoch_history(str(state["active_epoch"]))
+        self.recovery_report = self.grid_shard.restore_persisted_slots(
+            active_epoch=str(state["active_epoch"]),
+            config_hash=init_hash,
+            circuit_open=bool(state["circuit_open"]),
+            manifest=(history or {}).get("manifest") if history else None,
+        )
 
         self.retriever = FleetAvailRetrieverService(
             shard_service=self.grid_shard,
@@ -93,15 +103,21 @@ class HarvesterIndexRuntime:
         expected_revision: int | None = None,
         mark_healthy: bool = True,
     ) -> dict[str, Any]:
-        """Parse feed, build inverted + grid segments, and swap WAL epoch pointer atomically."""
+        """Parse feed, merge into cumulative county slots, rebuild shards, and swap WAL epoch."""
         parsed = self.feed_parser.ingest_feed(payload)
-        segment = self.width_index.build_segment(parsed.epoch_id, parsed.accepted)
         config_hash = self.epoch_swap.derive_config_hash(
             self.defaults_config,
             self.policy_config,
             parsed.epoch_id,
         )
-        snapshot = self.grid_shard.stage_segment(segment, config_hash=config_hash)
+        # Cumulative merge: unchanged shifts of machines absent from this batch are kept,
+        # and cross-batch overlap / stale-seq writebacks are isolated as rejections.
+        merge = self.grid_shard.merge_feed_slots(
+            deltas=parsed.accepted,
+            epoch_id=parsed.epoch_id,
+            config_hash=config_hash,
+        )
+        snapshot = merge.snapshot
         shard_rows = self.grid_shard.export_shard_rows(parsed.epoch_id)
         descriptor = EpochDescriptor(
             epoch_id=parsed.epoch_id,
@@ -109,7 +125,9 @@ class HarvesterIndexRuntime:
             posting_count=snapshot.total_postings,
             shard_count=len(snapshot.shards),
             suppressed_tombstones=snapshot.suppressed_by_tombstone,
-            note=f"Ingested {len(parsed.accepted)} slots, rejected {len(parsed.rejected)}",
+            note=f"Ingested {len(parsed.accepted)} slots, rejected {len(parsed.rejected)}; "
+            f"cumulative effective {snapshot.total_postings}",
+            slot_fingerprint=merge.fingerprint,
         )
         swap_result = self.epoch_swap.publish_epoch(
             descriptor=descriptor,
@@ -117,22 +135,48 @@ class HarvesterIndexRuntime:
             shard_rows=shard_rows,
             mark_healthy=mark_healthy,
         )
+        rejected_rows = [
+            {
+                "index": r.index,
+                "machine_id": r.machine_id,
+                "error_code": r.error_code,
+                "reason": r.reason,
+            }
+            for r in parsed.rejected
+        ]
+        rejected_rows.extend(r.to_dict() for r in merge.rejected)
         return {
             "epoch_id": parsed.epoch_id,
             "accepted_count": len(parsed.accepted),
-            "rejected_count": len(parsed.rejected),
+            "applied_count": len(merge.applied),
+            "replayed_count": len(merge.replayed),
+            "merge_rejected_count": len(merge.rejected),
+            "effective_count": merge.effective_count,
+            "canonical_count": merge.canonical_count,
+            "shard_count": merge.shard_count,
+            "suppressed_by_tombstone": merge.suppressed_by_tombstone,
+            "slot_fingerprint": merge.fingerprint,
+            "version_fingerprint": merge.fingerprint,
             "deduplicated_count": parsed.deduplicated_count,
-            "rejected": [
-                {
-                    "index": r.index,
-                    "machine_id": r.machine_id,
-                    "error_code": r.error_code,
-                    "reason": r.reason,
-                }
-                for r in parsed.rejected
-            ],
+            "rejected_count": len(rejected_rows),
+            "rejected": rejected_rows,
+            "slot_index": {
+                "effective_count": merge.effective_count,
+                "canonical_count": merge.canonical_count,
+                "shard_count": merge.shard_count,
+                "slot_fingerprint": merge.fingerprint,
+                "counties": self._county_counts(snapshot),
+            },
             "swap": swap_result.to_dict(),
         }
+
+    @staticmethod
+    def _county_counts(snapshot: Any) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for shard_id, entries in snapshot.shards.items():
+            county = shard_id.split(":", 1)[0]
+            counts[county] = counts.get(county, 0) + len(entries)
+        return dict(sorted(counts.items()))
 
     def revert_fault_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Execute clutch/hydraulic fault withdrawal, permanent tombstone, and epoch rollback."""

@@ -56,3 +56,23 @@
 | `voucher_digest` | `TEXT` | `NOT NULL` | 64 位 SHA-256 防篡改摘要 |
 | `detail_json` | `TEXT` | `NOT NULL` | 详细上下文 JSON |
 | `created_at` | `TEXT` | `NOT NULL` | 凭证生成 UTC 时间 |
+
+### 2.4 `harvest_county_slots`（县域档期 canonical 累计表）
+
+累计合并的当前态事实表，每个有效档期槽位一行；重启时直读重建县域分片，不依赖增量叠层回放。
+
+| 列名 | 类型 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `machine_id` | `TEXT` | `PRIMARY KEY (machine_id, window_start, window_end)` | 收割机设备编号 |
+| `window_start` | `TEXT` | 主键组成 | 半开作业窗起点（UTC ISO-8601，包含） |
+| `window_end` | `TEXT` | 主键组成 | 半开作业窗终点（UTC ISO-8601，不包含） |
+| `county_code` | `TEXT` | `NOT NULL` | 6 位县域代码，带 `(county_code, window_start)` 索引 |
+| `shard_id` | `TEXT` | `NOT NULL` | `county_code:g{lat_cell}_{lon_cell}` 网格分片键 |
+| `seq_no` | `INTEGER` | `NOT NULL` | 该槽位最近一次写入的增量序号；跨批旧序号回写按机具高水位拦截 |
+| `epoch_id` | `TEXT` | `NOT NULL` | 最近写入该槽位的发布世代 |
+| `payload_json` | `TEXT` | `NOT NULL` | 完整 `HarvestSlotDelta` 规范化 JSON（含机型、幅宽、作物、坐标、可靠度） |
+| `updated_at` | `TEXT` | `NOT NULL` | 最近 upsert 的 UTC 时间 |
+
+### 2.5 `harvest_slot_segments`（世代分片行投影表）
+
+按发布世代保存当次发布后全量有效分片行（`payload_json` 为 `export_shard_rows` 行，内嵌完整 delta）。它是世代投影与回滚重建来源：故障回滚到历史健康世代且内存快照缺失时，按 `epoch_id` 读取本表惰性重建分片。

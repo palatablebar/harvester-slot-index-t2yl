@@ -61,6 +61,7 @@ class HarvesterRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/healthz":
             with self.runtime_lock:
                 state = self.runtime.epoch_swap.get_state()
+                grid = self.runtime.grid_shard
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -71,6 +72,11 @@ class HarvesterRequestHandler(BaseHTTPRequestHandler):
                         "revision": state["revision"],
                         "circuit_open": state["circuit_open"],
                         "journal_mode": self.runtime.wal_db.get_journal_mode(),
+                        "effective_slot_count": grid.effective_slot_count,
+                        "county_shard_count": grid.county_shard_count,
+                        "slot_fingerprint": grid.active_slot_fingerprint,
+                        "version_fingerprint": grid.version_fingerprint,
+                        "recovery": grid.recovery_report,
                     },
                 )
             return

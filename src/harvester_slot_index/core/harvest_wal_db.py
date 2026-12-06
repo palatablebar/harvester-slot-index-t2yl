@@ -113,6 +113,24 @@ class HarvestWalDB:
                         PRIMARY KEY (epoch_id, shard_id, machine_id, window_start)
                     );
 
+                    CREATE TABLE IF NOT EXISTS harvest_county_slots (
+                        machine_id TEXT NOT NULL,
+                        window_start TEXT NOT NULL,
+                        window_end TEXT NOT NULL,
+                        county_code TEXT NOT NULL,
+                        shard_id TEXT NOT NULL,
+                        seq_no INTEGER NOT NULL,
+                        epoch_id TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (machine_id, window_start, window_end)
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_hcs_county_window
+                        ON harvest_county_slots(county_code, window_start);
+                    CREATE INDEX IF NOT EXISTS idx_hcs_machine
+                        ON harvest_county_slots(machine_id);
+
                     CREATE TABLE IF NOT EXISTS harvest_sync_ledger (
                         event_id TEXT PRIMARY KEY,
                         event_type TEXT NOT NULL,
@@ -350,6 +368,119 @@ class HarvestWalDB:
                 raise
             finally:
                 conn.close()
+
+    def upsert_county_slots(self, slot_rows: list[dict[str, Any]]) -> int:
+        """Upsert canonical effective county slots keyed by (machine, window).
+
+        This is the cumulative current-state projection: every accepted increment is
+        merged into one row per slot, so recovery loads the complete county schedule
+        directly without replaying or compacting stacked epoch layers.
+        """
+        if not slot_rows:
+            return 0
+        now = utc_now_iso()
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                for item in slot_rows:
+                    payload = item.get("payload") or item
+                    conn.execute(
+                        """
+                        INSERT INTO harvest_county_slots
+                            (machine_id, window_start, window_end, county_code, shard_id,
+                             seq_no, epoch_id, payload_json, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(machine_id, window_start, window_end) DO UPDATE SET
+                            county_code = excluded.county_code,
+                            shard_id = excluded.shard_id,
+                            seq_no = excluded.seq_no,
+                            epoch_id = excluded.epoch_id,
+                            payload_json = excluded.payload_json,
+                            updated_at = excluded.updated_at;
+                        """,
+                        (
+                            item["machine_id"],
+                            item["window_start"],
+                            item["window_end"],
+                            item["county_code"],
+                            item["shard_id"],
+                            int(item["seq_no"]),
+                            item["epoch_id"],
+                            json.dumps(payload, sort_keys=True, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                conn.execute("COMMIT;")
+                return len(slot_rows)
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def list_county_slots(self) -> list[dict[str, Any]]:
+        """Load every canonical county slot row in deterministic recall order."""
+        conn = self.connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT machine_id, window_start, window_end, county_code, shard_id,
+                       seq_no, epoch_id, payload_json, updated_at
+                FROM harvest_county_slots
+                ORDER BY county_code, machine_id, window_start, window_end;
+                """
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"])
+                except (ValueError, TypeError):
+                    payload = {}
+                result.append(
+                    {
+                        "machine_id": row["machine_id"],
+                        "window_start": row["window_start"],
+                        "window_end": row["window_end"],
+                        "county_code": row["county_code"],
+                        "shard_id": row["shard_id"],
+                        "seq_no": int(row["seq_no"]),
+                        "epoch_id": row["epoch_id"],
+                        "updated_at": row["updated_at"],
+                        "payload": payload,
+                    }
+                )
+            return result
+        finally:
+            conn.close()
+
+    def count_county_slots(self) -> int:
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) AS n FROM harvest_county_slots;").fetchone()
+            return int(row["n"]) if row else 0
+        finally:
+            conn.close()
+
+    def load_shard_rows(self, epoch_id: str) -> list[dict[str, Any]]:
+        """Load persisted per-epoch shard export rows (used for historical epoch recovery)."""
+        conn = self.connect()
+        try:
+            rows = conn.execute(
+                "SELECT payload_json FROM harvest_slot_segments WHERE epoch_id = ? ORDER BY rowid;",
+                (epoch_id,),
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    item = json.loads(row["payload_json"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(item, dict):
+                    result.append(item)
+            return result
+        finally:
+            conn.close()
 
     def append_sync_ledger(
         self,
