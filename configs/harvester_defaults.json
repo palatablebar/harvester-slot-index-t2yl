@@ -1,0 +1,21 @@
+{
+  "service_name": "harvester-slot-index",
+  "grid_cell_deg": 0.25,
+  "rrf_k": 60,
+  "softmax_temperature": 1.0,
+  "fusion_mode": "zscore",
+  "channel_weights": {
+    "spatial_proximity": 0.42,
+    "agronomic_fit": 0.36,
+    "slot_reliability": 0.22
+  },
+  "geo_bounds": {
+    "min_lat": 18.0,
+    "max_lat": 54.0,
+    "min_lon": 73.0,
+    "max_lon": 136.0
+  },
+  "supported_crops": ["wheat", "corn", "rice", "rapeseed", "soybean"],
+  "supported_drives": ["crawler", "wheeled"],
+  "max_search_radius_km": 180.0
+}

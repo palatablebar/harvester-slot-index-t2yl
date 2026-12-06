@@ -1,0 +1,19 @@
+services:
+  harvester-slot-index:
+    build: .
+    ports:
+      - "${PORT:-18706}:8000"
+    environment:
+      HARVEST_DB_PATH: /app/var/harvester_index.db
+      HARVEST_CONFIG_DIR: /app/configs
+    volumes:
+      - harvester_var:/app/var
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  harvester_var:

@@ -1,0 +1,51 @@
+{
+  "policy_version": "2026.06.harvest-v3",
+  "width_band_rules": [
+    {
+      "rule_id": "R-PADDY-CRAWLER-LOCK",
+      "priority": 100,
+      "crop": "rice",
+      "action": "REQUIRE_DRIVE",
+      "required_drive": "crawler",
+      "max_header_width_m": 4.2,
+      "reason": "Waterlogged paddy fields mandate crawler undercarriage and moderate header width"
+    },
+    {
+      "rule_id": "R-TERRACE-WIDTH-CAP",
+      "priority": 90,
+      "county_codes": ["410327", "370983"],
+      "action": "MAX_WIDTH_CAP",
+      "max_header_width_m": 4.8,
+      "reason": "Hilly parcel access roads limit header width to <= 4.8m"
+    },
+    {
+      "rule_id": "R-WHEAT-WIDE-BOOST",
+      "priority": 50,
+      "crop": "wheat",
+      "action": "BOOST_WEIGHT",
+      "min_header_width_m": 5.0,
+      "boost_multiplier": 1.25,
+      "reason": "Continuous plain wheat plots benefit from wide headers"
+    },
+    {
+      "rule_id": "R-PROMO-UNRESTRICTED-WIDE",
+      "priority": 20,
+      "crop": "rice",
+      "action": "BOOST_WEIGHT",
+      "required_drive": "wheeled",
+      "min_header_width_m": 6.0,
+      "boost_multiplier": 1.4,
+      "reason": "Low-priority promotional rule that must yield to paddy crawler safety lock"
+    }
+  ],
+  "fault_thresholds": {
+    "clutch_slip_critical": 0.35,
+    "hydraulic_pressure_min_mpa": 8.5,
+    "gearbox_vibration_max_mm_s": 14.0,
+    "permanent_fault_codes": [
+      "CLUTCH_SLIP_CRITICAL",
+      "HYDRAULIC_PUMP_FAIL",
+      "HEADER_GEARBOX_JAM"
+    ]
+  }
+}
